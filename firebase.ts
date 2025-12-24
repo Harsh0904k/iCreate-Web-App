@@ -5,13 +5,7 @@ import { getAuth, GoogleAuthProvider } from "https://www.gstatic.com/firebasejs/
 
 // Your verified web app's Firebase configuration
 const firebaseConfig = {
-  apiKey: "",
-  authDomain: "icreate-vitb.firebaseapp.com",
-  projectId: "icreate-vitb",
-  storageBucket: "icreate-vitb.firebasestorage.app",
-  messagingSenderId: "875798061410",
-  appId: "1:875798061410:web:0b41cb4c427154f9750c3b",
-  measurementId: "G-QXJSZLQGMZ"
+
 };
 
 // Initialize Firebase
