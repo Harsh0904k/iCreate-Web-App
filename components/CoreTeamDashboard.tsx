@@ -1,9 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { User, Team, RegistrationData, TeamRole, EventConfig, LeaderboardEntry } from '../types';
+import { User, Team, RegistrationData, TeamRole, EventConfig, LeaderboardEntry, ClubStats, DaySchedule, ClubBranding } from '../types';
 import { ClubLogo } from './WelcomeScreen';
-import { doc, updateDoc, getDoc, setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+import { doc, updateDoc, getDoc, setDoc, deleteDoc, collection, query, where, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 import { db } from '../firebase';
 import Leaderboard from './Leaderboard';
+import Certificate from './Certificate';
+import TimetableGrid from './TimetableGrid';
+import TeamAvailabilityGrid from './TeamAvailabilityGrid';
+import { motion, AnimatePresence } from 'framer-motion';
 
 interface CoreTeamDashboardProps {
   user: User;
@@ -22,6 +26,9 @@ interface CoreTeamDashboardProps {
   totalInnoParticipants: number;
   onViewAbout: () => void;
   onViewCouncil: () => void;
+  clubStats: ClubStats;
+  // Added clubBranding to fix TS prop validation error
+  clubBranding: ClubBranding;
 }
 
 const roleHierarchy: Record<TeamRole, number> = {
@@ -40,17 +47,25 @@ const roleHierarchy: Record<TeamRole, number> = {
   'Member': 12
 };
 
-type CoreTab = 'OPERATIONS' | 'TEAM' | 'RECRUITMENT' | 'PROFILE';
+type CoreTab = 'OPERATIONS' | 'TEAM' | 'RECRUITMENT' | 'CREDENTIALS' | 'PROFILE';
+type TeamSubTab = 'ROSTER' | 'AVAILABILITY';
 
 const CoreTeamDashboard: React.FC<CoreTeamDashboardProps> = ({ 
   user, allUsers, teams, requests, onAcceptRequest, onDeclineRequest, onStartQuest, onLogout, onRegister,
   eventConfig, isInnoquestRegistered, onInnoquestRegister, leaderboardEntries, totalInnoParticipants,
-  onViewAbout, onViewCouncil
+  onViewAbout, onViewCouncil, clubStats,
+  // Destructured clubBranding
+  clubBranding
 }) => {
   const [now, setNow] = useState(Date.now());
   const [activeTab, setActiveTab] = useState<CoreTab>('OPERATIONS');
+  const [teamSubTab, setTeamSubTab] = useState<TeamSubTab>('ROSTER');
   const [isEditing, setIsEditing] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
+  const [showCert, setShowCert] = useState(false);
+  const [selectedCertRecord, setSelectedCertRecord] = useState<any | null>(null);
+  const [myCertificates, setMyCertificates] = useState<any[]>([]);
+
   const [formData, setFormData] = useState({
     name: user.registration?.name || '',
     regNumber: user.registration?.regNumber || '',
@@ -58,7 +73,8 @@ const CoreTeamDashboard: React.FC<CoreTeamDashboardProps> = ({
     phoneNumber: user.registration?.phoneNumber || '',
     gender: user.registration?.gender || '',
     teamName: user.registration?.teamName || '',
-    teamRole: user.registration?.teamRole || 'Member' as TeamRole
+    teamRole: user.registration?.teamRole || 'Member' as TeamRole,
+    timetable: user.registration?.timetable || [] as DaySchedule[]
   });
   const [inspectMember, setInspectMember] = useState<User | null>(null);
 
@@ -66,6 +82,23 @@ const CoreTeamDashboard: React.FC<CoreTeamDashboardProps> = ({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // Fetch all certificates for this team member's registration number
+  useEffect(() => {
+    if (!user.registration?.regNumber) return;
+
+    const q = query(
+      collection(db, "issued_certificates"),
+      where("regNumber", "==", user.registration.regNumber)
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const certs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setMyCertificates(certs.sort((a: any, b: any) => (b.issuedAt?.seconds || 0) - (a.issuedAt?.seconds || 0)));
+    });
+
+    return () => unsubscribe();
+  }, [user.registration?.regNumber]);
 
   useEffect(() => {
     if (user.registration) {
@@ -76,7 +109,8 @@ const CoreTeamDashboard: React.FC<CoreTeamDashboardProps> = ({
         phoneNumber: user.registration.phoneNumber,
         gender: user.registration.gender,
         teamName: user.registration.teamName || '',
-        teamRole: user.registration.teamRole || 'Member'
+        teamRole: user.registration.teamRole || 'Member',
+        timetable: user.registration.timetable || []
       });
     }
   }, [user.registration]);
@@ -152,12 +186,13 @@ Confirm demotion?`;
     user.registration?.teamRole === 'Co-Lead' ||
     user.registration?.teamRole === 'President' ||
     user.registration?.teamRole === 'Vice President' ||
+    user.registration?.teamRole === 'Student Coordinator' ||
     user.registration?.teamRole === 'Faculty Coordinator';
 
   const isStudentLikeRole = user.registration?.teamRole === 'Member' || user.registration?.teamRole === 'Core Member';
 
   const myTeamMembers = allUsers
-    .filter(u => u.type === 'core-team' && u.registration?.teamName === user.registration?.teamName && u.username !== user.username)
+    .filter(u => (u.type === 'core-team' || u.type === 'admin') && u.registration?.teamName === user.registration?.teamName)
     .sort((a, b) => (roleHierarchy[a.registration?.teamRole || 'Member'] || 99) - (roleHierarchy[b.registration?.teamRole || 'Member'] || 99));
 
   const deptRequests = requests.filter(r => r.teamName === user.registration?.teamName);
@@ -168,12 +203,39 @@ Confirm demotion?`;
                     now >= eventConfig.startTime && now <= eventConfig.endTime;
   const isFuture = eventConfig.startTime && now < eventConfig.startTime;
 
+  const handleCardClick = () => {
+    // If it's a student-like role, only allow starting if the event is actually open
+    if (isStudentLikeRole) {
+      if (isEventOpen) {
+        onStartQuest();
+      } else {
+        // Do nothing if it's locked
+      }
+    } else {
+      // Management roles can always start for staging/testing
+      onStartQuest();
+    }
+  };
+
   const formatTimeRemaining = (ms: number) => {
     const totalSecs = Math.floor(ms / 1000);
     const hrs = Math.floor(totalSecs / 3600);
     const mins = Math.floor((totalSecs % 3600) / 60);
     const secs = totalSecs % 60;
     return `${hrs}h ${mins}m ${secs}s`;
+  };
+
+  const isChangeRestricted = (targetUser: User) => {
+    const myRole = user.registration?.teamRole;
+    const targetRole = targetUser.registration?.teamRole;
+    if (targetUser.username === user.username) return true;
+    // 1. Co-Lead cannot change Lead
+    if (myRole === 'Co-Lead' && targetRole === 'Lead') return true;
+    // 2. Lead cannot change Co-Lead
+    if (myRole === 'Lead' && targetRole === 'Co-Lead') return true;
+    // 3. Same rank protection
+    if (myRole === targetRole && (myRole === 'Lead' || myRole === 'Co-Lead')) return true;
+    return false;
   };
 
   const MemberDetailCard = ({ member, onClose, removing, onRemove }: { member: User, onClose: () => void, removing: boolean, onRemove: (username: string) => void }) => (
@@ -190,7 +252,7 @@ Confirm demotion?`;
           <div className="w-16 h-16 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-center text-3xl">🛡️</div>
           <div>
             <h3 className="text-xl font-black text-white">{member.registration?.name}</h3>
-            <div className={`text-[10px] font-black uppercase tracking-widest ${member.registration?.teamRole === 'Lead' ? 'text-red-500' : member.registration?.teamRole === 'Co-Lead' ? 'text-orange-500' : 'text-blue-400'}`}>{member.registration?.teamRole}</div>
+            <div className={`text-[10px] font-black uppercase tracking-widest ${member.registration?.teamRole === 'Lead' ? 'text-red-500' : member.registration?.teamRole === 'Co-Lead' ? 'text-orange-500' : member.registration?.teamRole === 'Core Member' ? 'text-blue-400' : 'text-purple-400'}`}>{member.registration?.teamRole}</div>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-6 mb-8 text-sm">
@@ -199,9 +261,13 @@ Confirm demotion?`;
            <div className="space-y-1"><div className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Phone</div><div className="font-mono text-slate-300">{member.registration?.phoneNumber}</div></div>
            <div className="space-y-1"><div className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Batch</div><div className="font-mono text-slate-300">{member.registration?.batch}</div></div>
         </div>
+        <div className="mb-8">
+           <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-4">Availability Matrix</div>
+           <TimetableGrid value={member.registration?.timetable || []} onChange={() => {}} readOnly={true} />
+        </div>
         <div className="space-y-3">
           <button type="button" onClick={onClose} disabled={removing} className="w-full bg-slate-800 py-4 rounded-2xl text-[10px] font-black uppercase tracking-widest text-white hover:bg-slate-700 transition-colors disabled:opacity-50">Back to List</button>
-          {isManagement && (
+          {isManagement && !isChangeRestricted(member) && (
             <button 
               type="button"
               onClick={(e) => {
@@ -233,14 +299,14 @@ Confirm demotion?`;
           <p className="text-slate-500 mb-8 text-sm italic">Define your department and credentials to access council operations.</p>
           <form onSubmit={handleRegisterSubmit} className="space-y-5">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Member Name</label><input required type="text" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-blue-500" placeholder="Full Name" /></div>
-              <div><label className="block text-[10px] font-black text-slate-500 uppercase tracking-tighter">Registration ID</label><input required type="text" value={formData.regNumber} onChange={e => setFormData({...formData, regNumber: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-blue-500" placeholder="e.g. 21BCE1000" /></div>
+              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Member Name</label><input required type="text" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-purple-500" placeholder="Full Name" /></div>
+              <div><label className="block text-[10px] font-black text-slate-500 uppercase tracking-tighter">Registration ID</label><input required type="text" value={formData.regNumber} onChange={e => setFormData({...formData, regNumber: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-purple-500" placeholder="e.g. 21BCE1000" /></div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Batch / Year</label><input required type="text" value={formData.batch} onChange={e => setFormData({...formData, batch: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-blue-500" placeholder="e.g. 2025" /></div>
-              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Phone Link</label><input required type="tel" value={formData.phoneNumber} onChange={e => setFormData({...formData, phoneNumber: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-blue-500" placeholder="+91..." /></div>
+              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Batch / Year</label><input required type="text" value={formData.batch} onChange={e => setFormData({...formData, batch: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-purple-500" placeholder="e.g. 2025" /></div>
+              <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Phone Link</label><input required type="tel" value={formData.phoneNumber} onChange={e => setFormData({...formData, phoneNumber: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-purple-500" placeholder="+91..." /></div>
             </div>
-            <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Assign Department</label><select required value={formData.teamName} onChange={e => setFormData({...formData, teamName: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-blue-500"><option value="">Select a Team...</option>{teams.map(t => <option key={t.id} value={t.name}>{t.name}</option>)}</select></div>
+            <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Assign Department</label><select required value={formData.teamName} onChange={e => setFormData({...formData, teamName: e.target.value})} className="w-full bg-slate-950 border border-slate-800 p-4 rounded-xl text-white outline-none focus:border-purple-500"><option value="">Select a Team...</option>{teams.map(t => <option key={t.id} value={t.name}>{t.name}</option>)}</select></div>
             <div><label className="block text-[10px] font-black text-slate-500 uppercase mb-2">Gender Identification</label><div className="flex gap-4">{['Male', 'Female', 'Other'].map(g => (<button key={g} type="button" onClick={() => setFormData({...formData, gender: g})} className={`flex-1 py-3 rounded-xl border font-bold text-xs uppercase tracking-widest transition-all ${formData.gender === g ? 'bg-purple-600 border-purple-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-500 hover:border-slate-600'}`}>{g}</button>))}</div></div>
             <button type="submit" disabled={!formData.gender || !formData.teamName} className="w-full bg-purple-600 py-5 rounded-xl font-black text-white uppercase tracking-widest mt-4 shadow-xl shadow-purple-900/30 hover:bg-purple-500 transition-colors disabled:opacity-50">Authorize Council Access</button>
             <button type="button" onClick={onLogout} className="w-full text-[10px] font-black text-slate-600 uppercase tracking-widest mt-2 hover:text-slate-400">Abort & Logout</button>
@@ -250,8 +316,37 @@ Confirm demotion?`;
     );
   }
 
+  const shadowUser: User | undefined = selectedCertRecord ? {
+    username: selectedCertRecord.regNumber,
+    type: 'core-team',
+    registration: {
+        name: selectedCertRecord.recipientName,
+        regNumber: selectedCertRecord.regNumber,
+        batch: "N/A",
+        phoneNumber: "N/A",
+        gender: "N/A",
+        timestamp: Date.now(),
+        certificateIssued: true,
+        certificateNumber: selectedCertRecord.certificateNumber,
+        certificateConfig: selectedCertRecord.customConfig
+    }
+  } : undefined;
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-200">
+      <AnimatePresence>
+        {selectedCertRecord && shadowUser && (
+          <Certificate 
+            user={shadowUser}
+            clubStats={clubStats}
+            onClose={() => setSelectedCertRecord(null)}
+            canEdit={false}
+            // Pass clubBranding to Certificate
+            clubBranding={clubBranding}
+          />
+        )}
+      </AnimatePresence>
+
       {inspectMember && (
         <MemberDetailCard 
           member={inspectMember} 
@@ -261,6 +356,8 @@ Confirm demotion?`;
         />
       )}
       
+      {showCert && <Certificate user={user} clubStats={clubStats} onClose={() => setShowCert(false)} canEdit={false} clubBranding={clubBranding} />}
+
       <nav className="border-b border-slate-800 bg-slate-900/50 backdrop-blur-md sticky top-0 z-40">
         <div className="container mx-auto px-6 h-20 flex items-center justify-between">
           <div className="flex items-center gap-12">
@@ -279,19 +376,23 @@ Confirm demotion?`;
             </div>
             <div className="hidden md:flex gap-8">
               <button onClick={() => setActiveTab('OPERATIONS')} className={`text-[10px] font-black uppercase tracking-[0.2em] transition-all ${activeTab === 'OPERATIONS' ? 'text-purple-500 border-b-2 border-purple-500' : 'text-slate-400 hover:text-white'}`}>Operations</button>
+              
+              <button onClick={() => setActiveTab('TEAM')} className={`text-[10px] font-black uppercase tracking-[0.2em] transition-all ${activeTab === 'TEAM' ? 'text-purple-500 border-b-2 border-purple-500' : 'text-slate-400 hover:text-white'}`}>My Team</button>
+              
               {isManagement && (
-                <>
-                  <button onClick={() => setActiveTab('TEAM')} className={`text-[10px] font-black uppercase tracking-[0.2em] transition-all ${activeTab === 'TEAM' ? 'text-purple-500 border-b-2 border-purple-500' : 'text-slate-400 hover:text-white'}`}>My Team</button>
-                  <button onClick={() => setActiveTab('RECRUITMENT')} className={`text-[10px] font-black uppercase tracking-[0.2em] transition-all relative ${activeTab === 'RECRUITMENT' ? 'text-purple-500 border-b-2 border-purple-500' : 'text-slate-400 hover:text-white'}`}>
-                    Recruitment
-                    {deptRequests.length > 0 && <span className="absolute -top-1 -right-4 w-4 h-4 bg-purple-600 rounded-full text-[8px] flex items-center justify-center text-white font-bold border border-slate-900">{deptRequests.length}</span>}
-                  </button>
-                </>
+                <button onClick={() => setActiveTab('RECRUITMENT')} className={`text-[10px] font-black uppercase tracking-[0.2em] transition-all relative ${activeTab === 'RECRUITMENT' ? 'text-purple-500 border-b-2 border-purple-500' : 'text-slate-400 hover:text-white'}`}>
+                  Recruitment
+                  {deptRequests.length > 0 && <span className="absolute -top-1 -right-4 w-4 h-4 bg-purple-600 rounded-full text-[8px] flex items-center justify-center text-white font-bold border border-slate-900">{deptRequests.length}</span>}
+                </button>
               )}
+              <button onClick={() => setActiveTab('CREDENTIALS')} className={`text-[10px] font-black uppercase tracking-[0.2em] transition-all relative ${activeTab === 'CREDENTIALS' ? 'text-purple-500 border-b-2 border-purple-500' : 'text-slate-400 hover:text-white'}`}>
+                Credentials
+                {myCertificates.length > 0 && <span className="absolute -top-1 -right-4 w-4 h-4 bg-blue-600 rounded-full text-[8px] flex items-center justify-center text-white font-bold border border-slate-900">{myCertificates.length}</span>}
+              </button>
               <button onClick={() => setActiveTab('PROFILE')} className={`text-[10px] font-black uppercase tracking-[0.2em] transition-all ${activeTab === 'PROFILE' ? 'text-purple-500 border-b-2 border-purple-500' : 'text-slate-400 hover:text-white'}`}>My Profile</button>
             </div>
           </div>
-          <button onClick={onLogout} className="bg-slate-800 hover:bg-slate-700 p-2 rounded-lg text-slate-400 hover:text-white transition-colors"><svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg></button>
+          <button onClick={onLogout} className="bg-slate-800 hover:bg-slate-700 p-2 rounded-lg text-slate-400 hover:text-white transition-colors"><svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg></button>
         </div>
       </nav>
 
@@ -316,14 +417,13 @@ Confirm demotion?`;
               </div>
             </div>
 
-            {/* InnoQuest Attractive Call-to-Action for Member/Core Member roles just like students */}
             {isStudentLikeRole && !isInnoquestRegistered && (
               <div className="relative overflow-hidden group">
                 <div className="absolute inset-0 bg-blue-600/20 blur-3xl rounded-[2.5rem]"></div>
                 <div className="relative bg-slate-900 border border-blue-500/30 rounded-[2.5rem] p-12 flex flex-col md:flex-row items-center justify-between gap-10 shadow-2xl shadow-blue-900/10">
                   <div className="text-center md:text-left">
                     <div className="inline-block px-3 py-1 mb-4 rounded-full bg-blue-600/20 border border-blue-400/30 text-blue-400 text-[9px] font-black uppercase tracking-widest animate-pulse">Council Participation</div>
-                    <h2 className="text-4xl md:text-6xl font-black text-white mb-4 tracking-tighter uppercase leading-none">InnoQuest <span className="text-blue-500 italic">2024</span></h2>
+                    <h2 className="text-4xl md:text-6xl font-black text-white mb-4 tracking-tighter uppercase leading-none">InnoQuest <span className="text-blue-500 italic">2025</span></h2>
                     <p className="text-slate-400 text-lg max-w-xl">Members and Core Members compete in the standard circuit. Register your ID to initialize your sequence record.</p>
                   </div>
                   <button 
@@ -338,9 +438,9 @@ Confirm demotion?`;
             )}
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-              <div className="lg:col-span-2 relative group cursor-pointer" onClick={onStartQuest}>
+              <div className={`lg:col-span-2 relative group ${(!isStudentLikeRole || isEventOpen) ? 'cursor-pointer' : 'cursor-not-allowed'}`} onClick={handleCardClick}>
                 <div className={`absolute inset-0 bg-gradient-to-br ${isStudentLikeRole ? (isEventOpen ? 'from-blue-600 to-purple-700' : 'from-slate-800 to-slate-900') : 'from-purple-600 to-indigo-700'} rounded-[2.5rem] opacity-0 group-hover:opacity-100 transition-opacity blur-xl -z-10`}></div>
-                <div className={`h-full bg-slate-900 border-2 border-slate-800 rounded-[2.5rem] p-10 flex flex-col justify-between overflow-hidden transition-all group-hover:border-purple-500/50 group-hover:-translate-y-1 ${isStudentLikeRole && !isEventOpen && !isFuture ? 'opacity-60' : ''}`}>
+                <div className={`h-full bg-slate-900 border-2 border-slate-800 rounded-[2.5rem] p-10 flex flex-col justify-between overflow-hidden transition-all ${(!isStudentLikeRole || isEventOpen) ? 'group-hover:border-purple-500/50 group-hover:-translate-y-1' : ''} ${isStudentLikeRole && !isEventOpen && !isFuture ? 'opacity-60' : ''}`}>
                   <div className="relative z-10">
                     <div className={`px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest border mb-8 inline-block 
                       ${isStudentLikeRole ? 
@@ -350,9 +450,9 @@ Confirm demotion?`;
                         (isEventOpen ? 'Mission Active' : isFuture ? 'Schedule Pending' : 'Mission Concluded') : 
                         'Development Testing'}
                     </div>
-                    <h2 className="text-6xl font-black text-white mb-6 tracking-tighter">InnoQuest <span className="text-2xl block text-slate-500 font-mono mt-2">{isStudentLikeRole ? 'Competition Sequence' : 'Staging Build'}</span></h2>
+                    <h2 className="text-6xl font-black text-white mb-6 tracking-tighter">InnoQuest <span className="text-2xl block text-slate-500 font-mono mt-2">{isStudentLikeRole ? '10-level Competition Sequence' : 'Staging Build'}</span></h2>
                     <p className="text-slate-400 text-lg max-w-lg mb-10 leading-relaxed">
-                      {isStudentLikeRole ? 'Complete the 7-level engineering sequence and compete on the live rankings.' : 'Council members have priority access to the quest system for quality assurance and module verification.'}
+                      {isStudentLikeRole ? 'Complete the 10-level engineering sequence and compete on the live rankings.' : 'Council members have priority access to the quest system for quality assurance and module verification.'}
                     </p>
                     
                     {isStudentLikeRole && isFuture && eventConfig.startTime && (
@@ -365,7 +465,7 @@ Confirm demotion?`;
                   <div className="mt-12 flex items-center justify-between z-10">
                     {(!isStudentLikeRole || isInnoquestRegistered) && (
                       <div className={`flex items-center gap-3 font-black uppercase tracking-widest transition-all 
-                        ${(!isStudentLikeRole || isEventOpen) ? 'text-purple-400 group-hover:gap-5 cursor-pointer' : 'text-slate-600 cursor-not-allowed'}`}>
+                        ${(!isStudentLikeRole || isEventOpen) ? 'text-purple-400 group-hover:gap-5' : 'text-slate-600'}`}>
                         {isStudentLikeRole ? 
                           (isEventOpen ? 'Initialize Challenge' : isFuture ? 'Locked: Window Pending' : 'Locked: Window Closed') : 
                           'Launch Test Sequence'}
@@ -376,21 +476,35 @@ Confirm demotion?`;
                 </div>
               </div>
               <div className="space-y-8">
-                <div className="bg-slate-900/50 border border-slate-800 p-8 rounded-[2rem]">
-                  <h3 className="text-lg font-bold text-white mb-4 uppercase tracking-tighter">Identity Card</h3>
-                  <div className="bg-slate-950 p-6 rounded-2xl border border-slate-800 font-mono text-[11px] space-y-3">
-                    <div className="flex justify-between border-b border-slate-800 pb-2"><span>AGENT:</span><span className="text-white">{user.registration?.name}</span></div>
-                    <div className="flex justify-between border-b border-slate-800 pb-2"><span>DEPT:</span><span className="text-purple-400">{user.registration?.teamName}</span></div>
-                    <div className="flex justify-between border-b border-slate-800 pb-2"><span>ROLE:</span><span className={roleColor}>{user.registration?.teamRole || 'Member'}</span></div>
-                    <div className="flex justify-between border-b border-slate-800 pb-2"><span>RANK:</span><span className="text-blue-400 font-bold">{leaderboardEntries.findIndex(e => e.username === user.username) !== -1 ? `#${leaderboardEntries.findIndex(e => e.username === user.username) + 1}` : 'UNRANKED'}</span></div>
+                <div className="bg-slate-900 border border-slate-800 p-6 md:p-8 rounded-[1.5rem] md:rounded-[2rem] flex flex-col h-full shadow-xl">
+                  <h3 className="text-base md:text-lg font-bold text-white mb-6 uppercase tracking-tighter border-b border-slate-800 pb-3">Latest Credentials</h3>
+                  <div className="flex-1 space-y-4">
+                    {myCertificates.slice(0, 3).map((cert, i) => (
+                      <div key={i} className="p-4 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center group hover:border-purple-500/50 transition-colors cursor-pointer" onClick={() => setSelectedCertRecord(cert)}>
+                        <div>
+                          <div className="text-[10px] font-black text-purple-500 uppercase tracking-widest">{cert.awardType || 'Achievement'}</div>
+                          <div className="text-xs font-bold text-white truncate max-w-[140px] leading-tight mb-1">{cert.eventName || 'Official Recognition'}</div>
+                          <div className="text-[8px] font-bold text-slate-500 uppercase tracking-tighter flex items-center gap-1.5">
+                             <span className="w-1 h-1 rounded-full bg-slate-700"></span>
+                             {cert.organization || 'iCREATE CLUB'}
+                          </div>
+                        </div>
+                        <div className="text-slate-500 group-hover:text-purple-400 transition-colors">
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                        </div>
+                      </div>
+                    ))}
+                    {myCertificates.length === 0 && <p className="text-slate-600 text-xs italic text-center py-10 uppercase tracking-widest">No credentials issued yet.</p>}
                   </div>
+                  {myCertificates.length > 0 && (
+                    <button onClick={() => setActiveTab('CREDENTIALS')} className="mt-6 text-[10px] font-black text-purple-500 uppercase tracking-widest hover:text-white transition-colors">View All {myCertificates.length} Records</button>
+                  )}
                 </div>
               </div>
             </div>
 
-            {/* Live Rankings for Members/Core Members just like student dashboard */}
-            {isStudentLikeRole && (
-              <div className="space-y-6">
+            {isStudentLikeRole && (!isFuture && eventConfig.startTime) && (
+              <div className="space-y-6 animate-in fade-in duration-1000">
                 <div className="flex items-center justify-between px-2">
                    <h2 className="text-2xl font-black text-white uppercase tracking-tighter">Live Rankings</h2>
                    <div className="flex items-center gap-3">
@@ -404,74 +518,106 @@ Confirm demotion?`;
           </div>
         )}
 
-        {activeTab === 'TEAM' && isManagement && (
-          <div className="animate-in fade-in slide-in-from-bottom duration-700">
+        {activeTab === 'TEAM' && (
+          <div className="animate-in fade-in slide-in-from-bottom duration-700 space-y-12">
              <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-6 mb-8">
                <div>
-                  <h1 className="text-4xl font-black text-white mb-2 uppercase tracking-tighter">My Department Roster</h1>
-                  <p className="text-slate-500">Managing <span className="text-purple-500 font-bold uppercase">{user.registration?.teamName}</span> members.</p>
+                  <h1 className="text-4xl font-black text-white mb-2 uppercase tracking-tighter">My Department</h1>
+                  <p className="text-slate-500">Coordinating within <span className="text-purple-500 font-bold uppercase">{user.registration?.teamName}</span>.</p>
+               </div>
+               <div className="flex bg-slate-900 p-1 rounded-2xl border border-slate-800">
+                  <button 
+                    onClick={() => setTeamSubTab('ROSTER')}
+                    className={`px-6 py-2.5 rounded-xl font-black uppercase tracking-widest text-[9px] transition-all flex items-center gap-2 ${teamSubTab === 'ROSTER' ? 'bg-purple-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+                    Team Roster
+                  </button>
+                  <button 
+                    onClick={() => setTeamSubTab('AVAILABILITY')}
+                    className={`px-6 py-2.5 rounded-xl font-black uppercase tracking-widest text-[9px] transition-all flex items-center gap-2 ${teamSubTab === 'AVAILABILITY' ? 'bg-purple-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    Availability Grid
+                  </button>
                </div>
              </div>
              
-             <div className="bg-slate-900 border border-slate-800 rounded-[2.5rem] overflow-hidden shadow-2xl">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-950/50 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] border-b border-slate-800">
-                        <th className="px-8 py-6">Name</th>
-                        <th className="px-8 py-6">Team</th>
-                        <th className="px-8 py-6">Role</th>
-                        <th className="px-8 py-6">Reg Number</th>
-                        <th className="px-8 py-6">Gmail</th>
-                        <th className="px-8 py-6 text-right">Management</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/50">
-                      {myTeamMembers.map((m, i) => (
-                        <tr key={i} className="hover:bg-slate-800/30 transition-colors group">
-                          <td onClick={() => setInspectMember(m)} className="px-8 py-6 cursor-pointer">
-                            <div className="font-bold text-white group-hover:text-purple-400 transition-colors">{m.registration?.name}</div>
-                          </td>
-                          <td className="px-8 py-6">
-                            <div className="bg-purple-600/10 text-purple-400 border border-purple-500/20 px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-widest mb-1 inline-block">{m.registration?.teamName}</div>
-                          </td>
-                          <td className="px-8 py-6">
-                            <div className={`text-[9px] font-black uppercase tracking-widest block 
-                              ${m.registration?.teamRole?.includes('Faculty') ? 'text-blue-400' : 
-                                m.registration?.teamRole?.includes('President') ? 'text-red-500' : 
-                                m.registration?.teamRole?.includes('Lead') ? 'text-orange-500' : 'text-slate-500'}`}>
-                              {m.registration?.teamRole || 'Member'}
-                            </div>
-                          </td>
-                          <td className="px-8 py-6 font-mono text-xs text-slate-400">{m.registration?.regNumber}</td>
-                          <td className="px-8 py-6">
-                            <div className="text-[10px] font-mono text-slate-500 truncate max-w-[150px]">{m.username}</div>
-                          </td>
-                          <td className="px-8 py-6 text-right">
-                            <div className="flex gap-2 justify-end items-center">
-                              <button 
-                                type="button"
-                                onClick={() => handleUpdateRole(m.username, 'Core Member')}
-                                className={`px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all ${m.registration?.teamRole === 'Core Member' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-500 hover:text-white'}`}
-                              >Core Member</button>
-                              <button 
-                                type="button"
-                                onClick={() => handleUpdateRole(m.username, 'Member')}
-                                className={`px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all ${(m.registration?.teamRole === 'Member' || !m.registration?.teamRole) ? 'bg-slate-700 text-white' : 'bg-slate-800 text-slate-500 hover:text-white'}`}
-                              >Member</button>
-                            </div>
-                          </td>
+             {teamSubTab === 'ROSTER' ? (
+               <div className="bg-slate-900 border border-slate-800 rounded-[2.5rem] overflow-hidden shadow-2xl animate-in fade-in slide-in-from-right duration-500">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-950/50 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] border-b border-slate-800">
+                          <th className="px-8 py-6">Name</th>
+                          <th className="px-8 py-6">Role</th>
+                          {isManagement && <th className="px-8 py-6 text-right">Details</th>}
+                          {isManagement && <th className="px-8 py-6 text-right">Management</th>}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-             </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/50">
+                        {myTeamMembers.map((m, i) => (
+                          <tr key={i} className="hover:bg-slate-800/30 transition-colors group">
+                            <td onClick={() => isManagement && setInspectMember(m)} className={`px-8 py-6 ${isManagement ? 'cursor-pointer' : ''}`}>
+                              <div className={`font-bold text-white transition-colors ${isManagement ? 'group-hover:text-purple-400' : ''}`}>{m.registration?.name}</div>
+                              <div className="text-[10px] font-mono text-slate-500 truncate max-w-[150px]">{m.username}</div>
+                            </td>
+                            <td className="px-8 py-6">
+                              <div className={`text-[9px] font-black uppercase tracking-widest block 
+                                ${m.registration?.teamRole?.includes('Faculty') ? 'text-blue-400' : 
+                                  m.registration?.teamRole?.includes('President') ? 'text-red-500' : 
+                                  m.registration?.teamRole?.includes('Lead') ? 'text-orange-500' : 'text-slate-500'}`}>
+                                {m.registration?.teamRole || 'Member'}
+                              </div>
+                            </td>
+                            {isManagement && (
+                              <td className="px-8 py-6 text-right">
+                                <button onClick={() => setInspectMember(m)} className="text-[10px] font-black text-blue-500 uppercase hover:text-white transition-colors">View Card</button>
+                              </td>
+                            )}
+                            {isManagement && (
+                              <td className="px-8 py-6 text-right">
+                                {!isChangeRestricted(m) ? (
+                                  <div className="flex gap-2 justify-end items-center">
+                                    <button 
+                                      type="button"
+                                      onClick={() => handleUpdateRole(m.username, 'Core Member')}
+                                      className={`px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all ${m.registration?.teamRole === 'Core Member' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-500 hover:text-white'}`}
+                                    >Core Member</button>
+                                    <button 
+                                      type="button"
+                                      onClick={() => handleUpdateRole(m.username, 'Member')}
+                                      className={`px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all ${(m.registration?.teamRole === 'Member' || !m.registration?.teamRole) ? 'bg-slate-700 text-white' : 'bg-slate-800 text-slate-500 hover:text-white'}`}
+                                    >Member</button>
+                                  </div>
+                                ) : (
+                                  <div className="text-[8px] text-slate-600 uppercase font-black italic pr-4">{m.username === user.username ? 'Self' : 'Protected'}</div>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+               </div>
+             ) : (
+               <div className="space-y-8 animate-in fade-in slide-in-from-left duration-500">
+                  <div className="flex items-center justify-between px-2 mb-4">
+                     <h2 className="text-xl font-black text-white uppercase tracking-widest">Aggregate Availability</h2>
+                     <div className="flex items-center gap-2">
+                        <span className="text-[9px] font-black text-slate-500 uppercase">Live Heatmap</span>
+                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
+                     </div>
+                  </div>
+                  <TeamAvailabilityGrid members={myTeamMembers} />
+               </div>
+             )}
           </div>
         )}
 
         {activeTab === 'RECRUITMENT' && isManagement && (
-          <div className="animate-in fade-in slide-in-from-bottom duration-500">
+          <div className="animate-in fade-in slide-in-from-bottom duration-700">
              <div className="mb-10 flex justify-between items-end">
                <div><h1 className="text-4xl font-black text-white mb-2 uppercase tracking-tighter">Dept. Recruitment</h1><p className="text-slate-500">Review applications specifically for the <span className="text-purple-400 font-bold">{user.registration?.teamName}</span> council.</p></div>
              </div>
@@ -513,9 +659,82 @@ Confirm demotion?`;
           </div>
         )}
 
+        {activeTab === 'CREDENTIALS' && (
+          <div className="animate-in fade-in slide-in-from-bottom duration-500 space-y-8 md:space-y-12">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-6 px-1">
+              <div>
+                <h1 className="text-3xl md:text-4xl font-black text-white mb-2 uppercase tracking-tighter">My Credentials</h1>
+                <p className="text-slate-500 text-xs md:text-sm">Verified council recognitions for {user.registration?.name}.</p>
+              </div>
+              <div className="bg-purple-600/10 border border-purple-500/20 px-6 py-2 rounded-full text-[10px] font-black text-purple-400 uppercase tracking-widest">
+                {myCertificates.length} Official Records
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {myCertificates.map((cert, i) => (
+                <motion.div 
+                  key={cert.id}
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: i * 0.1 }}
+                  onClick={() => setSelectedCertRecord(cert)}
+                  className="bg-slate-900 border border-slate-800 rounded-[2rem] p-8 group hover:border-purple-500/50 transition-all cursor-pointer relative overflow-hidden shadow-2xl"
+                >
+                  <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-purple-600 to-indigo-700 opacity-50 group-hover:opacity-100 transition-opacity"></div>
+                  <div className="flex justify-between items-start mb-10">
+                    <div className="w-12 h-12 bg-slate-950 border border-slate-800 rounded-xl flex items-center justify-center text-purple-500 group-hover:scale-110 transition-transform">
+                      <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                    </div>
+                    <div className="text-right">
+                       <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Issued On</div>
+                       <div className="text-xs font-mono text-slate-300 font-bold uppercase">{cert.issuedAt?.toDate ? cert.issuedAt.toDate().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Verified'}</div>
+                    </div>
+                  </div>
+                  
+                  <div className="mb-8">
+                    <h3 className="text-2xl font-black text-white uppercase tracking-tighter leading-tight mb-2 group-hover:text-purple-400 transition-colors">
+                       {cert.eventName || 'Mission Completion'}
+                    </h3>
+                    <div className="flex flex-col gap-1.5">
+                      <div className="text-[11px] font-black text-purple-600 uppercase tracking-[0.2em]">{cert.awardType || 'Achievement'}</div>
+                      <div className="flex flex-wrap gap-2">
+                         <div className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded text-[8px] font-black text-slate-500 uppercase tracking-widest">
+                            CLUB: <span className="text-slate-300">{cert.organization || 'iCREATE CLUB'}</span>
+                         </div>
+                         <div className="px-2 py-0.5 bg-purple-600/10 border border-blue-500/20 rounded text-[8px] font-black text-purple-400 uppercase tracking-widest">
+                            COUNCIL VERIFIED
+                         </div>
+                      </div>
+                    </div>
+                  </div>
+                  
+                  <div className="bg-slate-950/80 p-5 rounded-2xl border border-slate-800/50 space-y-3 font-mono text-[9px] mb-8">
+                     <div className="flex justify-between border-b border-slate-800/50 pb-2"><span className="text-slate-600 font-bold uppercase">Event_Ref:</span><span className="text-slate-300 truncate max-w-[140px] text-right">{cert.eventName}</span></div>
+                     <div className="flex justify-between border-b border-slate-800/50 pb-2"><span className="text-slate-600 font-bold uppercase">Serial_ID:</span><span className="text-slate-400">{cert.certificateNumber}</span></div>
+                     <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase">Provider:</span><span className="text-purple-500 font-bold uppercase">{cert.organization}</span></div>
+                  </div>
+
+                  <button className="w-full bg-slate-800 group-hover:bg-purple-600 text-white py-4 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-3">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                    Download Digital Copy
+                  </button>
+                </motion.div>
+              ))}
+              {myCertificates.length === 0 && (
+                <div className="col-span-full py-32 text-center bg-slate-900/50 border-2 border-dashed border-slate-800 rounded-[3rem]">
+                   <div className="text-5xl mb-6 opacity-20">📜</div>
+                   <h3 className="text-xl font-black text-slate-600 uppercase tracking-widest">Awaiting Verification</h3>
+                   <p className="text-sm text-slate-500 max-w-sm mx-auto mt-2 italic">Official recognitions for your council contributions will appear here once verified by the executive board.</p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {activeTab === 'PROFILE' && (
-          <div className="animate-in fade-in slide-in-from-right duration-500 max-w-4xl mx-auto">
-            <div className="mb-12 flex justify-between items-end">
+          <div className="animate-in fade-in slide-in-from-right duration-500 max-w-4xl mx-auto space-y-12">
+            <div className="flex justify-between items-end">
               <div>
                 <h1 className="text-4xl font-black text-white mb-2 uppercase tracking-tighter">My Council Identity</h1>
                 <p className="text-slate-500">Update your credentials and operational metadata.</p>
@@ -601,6 +820,19 @@ Confirm demotion?`;
                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Assigned Role</label>
                     <div className={`w-full bg-slate-950 border border-slate-800 p-4 rounded-xl font-black uppercase tracking-widest opacity-80 ${roleColor}`}>{user.registration?.teamRole || 'Member'}</div>
                   </div>
+                </div>
+
+                <div className="space-y-4 pt-4">
+                   <div className="flex items-center gap-3">
+                      <div className="h-px flex-1 bg-slate-800"></div>
+                      <h3 className="text-[10px] font-black text-purple-500 uppercase tracking-[0.2em] whitespace-nowrap">Class Timetable / Availability</h3>
+                      <div className="h-px flex-1 bg-slate-800"></div>
+                   </div>
+                   <TimetableGrid 
+                    value={formData.timetable} 
+                    onChange={(val) => setFormData({...formData, timetable: val})} 
+                    readOnly={!isEditing}
+                   />
                 </div>
 
                 {isEditing && (

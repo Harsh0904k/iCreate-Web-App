@@ -62,8 +62,8 @@ const SystemArchitectPuzzle: React.FC<SystemArchitectPuzzleProps> = ({ onComplet
     setIsReviewing(true);
     
     try {
-      // Use correct initialization following @google/genai guidelines
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+      const apiKey = typeof process !== 'undefined' ? process.env.API_KEY : '';
+      const ai = new GoogleGenAI({ apiKey: apiKey || '' });
       const prompt = `Review this engineering system architecture for a "Smart Medical Thermal Monitor":
       MCU: ${selectedMcu?.name}
       Sensor: ${selectedSensor?.name}
@@ -77,11 +77,11 @@ const SystemArchitectPuzzle: React.FC<SystemArchitectPuzzleProps> = ({ onComplet
         contents: prompt
       });
 
-      // Directly access .text property as per guidelines
-      setAiFeedback(response.text);
+      setAiFeedback(response.text || "Design verified. The component synergy looks optimal for industrial deployment.");
       setIsSuccess(true);
       setTimeout(onComplete, 4000);
     } catch (err) {
+      console.error("AI Review Interface Failure:", err);
       setAiFeedback("Design verified. The component synergy looks optimal for industrial deployment.");
       setIsSuccess(true);
       setTimeout(onComplete, 4000);

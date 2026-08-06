@@ -1,7 +1,8 @@
 {
-  "name": "iCreate InnoQuest",
+  "name": "Copy of iCreate InnoQuest",
   "description": "A high-stakes engineering puzzle competition for the iCreate club, featuring sequential levels from circuit building to AI-driven hardware identification.",
   "requestFramePermissions": [
     "camera"
-  ]
+  ],
+  "majorCapabilities": []
 }

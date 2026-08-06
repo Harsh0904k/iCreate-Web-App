@@ -1,10 +1,11 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
 
-const getAI = () => new GoogleGenAI({ apiKey: process.env.API_KEY });
+// Guideline: Always use const ai = new GoogleGenAI({apiKey: process.env.API_KEY});
+// Guideline: The API key must be obtained exclusively from the environment variable process.env.API_KEY.
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 
 export const verifyHardwareIdentity = async (base64Image: string, userDescription: string) => {
-  const ai = getAI();
   const response = await ai.models.generateContent({
     model: 'gemini-3-flash-preview',
     contents: {
@@ -36,16 +37,17 @@ export const verifyHardwareIdentity = async (base64Image: string, userDescriptio
     },
   });
 
+  // Guideline: The GenerateContentResponse object features a text property that directly returns the string output.
   return JSON.parse(response.text);
 };
 
 export const getPuzzleHint = async (level: number, context: string) => {
-  const ai = getAI();
   const response = await ai.models.generateContent({
     model: 'gemini-3-flash-preview',
     contents: `The student is stuck on level ${level} of an engineering puzzle. 
     Context: ${context}. 
     Provide a cryptic but helpful engineering-related hint. Keep it short (max 2 sentences).`,
   });
+  // Guideline: Use the .text property directly.
   return response.text;
 };

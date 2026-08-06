@@ -28,7 +28,6 @@ const Header: React.FC<HeaderProps> = ({ player, gameStartTime, onQuit, onLevelJ
   // Back button synchronization for rankings modal
   useEffect(() => {
     const handlePopState = (e: PopStateEvent) => {
-      // If modal was open and user pressed back, close it
       if (showRankings) {
         setShowRankings(false);
       }
@@ -40,12 +39,11 @@ const Header: React.FC<HeaderProps> = ({ player, gameStartTime, onQuit, onLevelJ
 
   const toggleRankings = (open: boolean) => {
     if (open) {
-      // Push a new state so back button closes the modal
-      window.history.pushState({ ...window.history.state, modal: 'rankings' }, "");
+      // Defensive spread for history state
+      const currentState = window.history.state || {};
+      window.history.pushState({ ...currentState, modal: 'rankings' }, "");
       setShowRankings(true);
     } else {
-      // Close modal. App.tsx will handle view transitions.
-      // If we are closing manually via button, we just set state.
       setShowRankings(false);
     }
   };

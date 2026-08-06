@@ -1,3 +1,4 @@
+
 export enum GameLevel {
   START = -1,
   CIPHER = 0,
@@ -22,7 +23,8 @@ export enum AppView {
   CORE_TEAM_DASHBOARD = 'CORE_TEAM_DASHBOARD',
   GAME = 'GAME',
   ABOUT = 'ABOUT',
-  COUNCIL = 'COUNCIL'
+  COUNCIL = 'COUNCIL',
+  CERT_VERIFY = 'CERT_VERIFY'
 }
 
 export type UserType = 'student' | 'admin' | 'core-team';
@@ -42,6 +44,29 @@ export type TeamRole =
   | 'Core Member' 
   | 'Member';
 
+export interface CertificateConfig {
+  clubName?: string;
+  headerSubtext?: string;
+  titlePrefix?: string;
+  certType?: string;
+  mainTitle?: string;
+  recipientLabel?: string;
+  idLabel?: string;
+  description?: string;
+  facultyNameOverride?: string;
+  signatureRole?: string;
+  dateLabel?: string;
+  footerLeft?: string;
+  footerRight?: string;
+  collegeLogoUrl?: string;
+  clubLogoUrl?: string;
+}
+
+export interface DaySchedule {
+  day: string; // e.g., "Monday"
+  slots: string[]; // e.g., ["09:00", "11:00"]
+}
+
 export interface RegistrationData {
   name: string;
   regNumber: string;
@@ -51,6 +76,10 @@ export interface RegistrationData {
   teamName?: string; // Specific for core-team members
   teamRole?: TeamRole; // Hierarchy within the department
   timestamp: number;
+  certificateIssued?: boolean; // Track if the admin has granted a certificate
+  certificateNumber?: string; // The official unique identifier for the certificate
+  certificateConfig?: CertificateConfig; // Per-user overrides for the certificate
+  timetable?: DaySchedule[]; // New: Student class schedule/busy slots
 }
 
 export interface EventConfig {
@@ -58,6 +87,11 @@ export interface EventConfig {
   endTime: number | null;
   roundId: string;   // Unique ID for the current round (e.g. timestamp or hash)
   roundName: string; // Human-readable name (e.g. "Qualifier A")
+}
+
+export interface ClubBranding {
+  collegeLogo?: string; // Base64
+  clubLogo?: string;    // Base64
 }
 
 export interface ClubStats {
@@ -97,4 +131,12 @@ export interface LeaderboardEntry {
 export interface Team {
   id: string;
   name: string;
+}
+
+export interface EventGroup {
+  id: string;
+  name: string;
+  studentUsernames: string[];
+  createdAt: number;
+  defaultTemplate?: CertificateConfig;
 }
